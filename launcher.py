@@ -77,8 +77,8 @@ class MainWindow(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("La Plaine")
-        self.geometry("1020x660")
-        self.minsize(820, 540)
+        self.geometry("1160x740")
+        self.minsize(940, 620)
         self.configure(bg=BG)
         self.settings = core.load_settings()
         self.catalog = []
@@ -142,7 +142,7 @@ class MainWindow(tk.Tk):
         style.configure("GroupSelected.TButton", background="#1b3a2b", foreground="#8bf0b6",
                         padding=(13, 8), borderwidth=0, font=("Segoe UI", 9, "bold"))
         style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
-                        rowheight=34, borderwidth=0, font=("Segoe UI", 10))
+                        rowheight=38, borderwidth=0, font=("Segoe UI", 10))
         style.configure("Treeview.Heading", background="#202734", foreground=MUTED,
                         padding=10, font=("Segoe UI", 9, "bold"), relief="flat")
         style.map("Treeview", background=[("selected", "#1e4833")], foreground=[("selected", "white")])
@@ -245,6 +245,9 @@ class MainWindow(tk.Tk):
         self.filter_var.trace_add("write", lambda *_: self.apply_filter())
         ttk.Entry(top, textvariable=self.filter_var).pack(side="left", fill="x", expand=True, padx=(0, 8))
         ttk.Button(top, text="Importer ZIP", command=self.add_zip).pack(side="left", padx=3)
+        self.btn_dl_missing = ttk.Button(top, text="Télécharger les versions manquantes",
+                                          command=self.download_missing)
+        self.btn_dl_missing.pack(side="left", padx=3)
         ttk.Button(top, text="Actualiser", command=self.on_refresh).pack(side="left", padx=3)
         ttk.Button(top, text="Dossier", command=lambda: open_folder(core.VERSIONS_DIR)).pack(side="left", padx=3)
 
@@ -252,11 +255,11 @@ class MainWindow(tk.Tk):
         body.pack(fill="both", expand=True)
         self.table = self._tree(body, ("version", "size", "local", "cache", "online", "state"),
                                 ("Version", "Taille", "Local", "Cache", "En ligne", "État"),
-                                (180, 85, 75, 75, 85, 100))
+                                (205, 90, 75, 75, 85, 110))
         self.table.container.pack(side="left", fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", lambda _e: self.on_selection())
         self.table.bind("<Double-1>", lambda _e: self.play())
-        detail_frame = ttk.Frame(body, style="Panel.TFrame", padding=14, width=235)
+        detail_frame = ttk.Frame(body, style="Panel.TFrame", padding=14, width=255)
         detail_frame.pack(side="right", fill="y", padx=(12, 0))
         detail_frame.pack_propagate(False)
         ttk.Label(detail_frame, text="DÉTAILS", background=PANEL, foreground=MUTED).pack(anchor="w")
@@ -400,6 +403,8 @@ class MainWindow(tk.Tk):
         self._enable(self.btn_redl, bool(info and free and info.url and info.has_local))
         self._enable(self.btn_del, bool(info and idle and (info.has_local or info.cached)))
         self._enable(self.btn_clear, idle)
+        if hasattr(self, "btn_dl_missing"):
+            self._enable(self.btn_dl_missing, free and any(i.url and not i.has_local for i in self.catalog))
         self._enable(self.btn_home_play, bool(self.home_info and idle))
         has_world = bool(self.wtable.selection())
         has_backup = bool(self.btable.selection())
@@ -456,7 +461,9 @@ class MainWindow(tk.Tk):
             state = version_state(item)
             self.table.insert("", "end", iid=str(idx), values=(item.version, size, local,
                               "Oui" if item.cached else "—", "Oui" if item.url else "—", state),
-                              tags=(state,))
+                              tags=(state, "even" if idx % 2 == 0 else "odd"))
+        self.table.tag_configure("odd", background="#171e28")
+        self.table.tag_configure("even", background=PANEL)
         for state, color in STATE_COLORS.items():
             self.table.tag_configure(state, foreground=color)
         if self.visible_catalog:
@@ -748,6 +755,39 @@ class MainWindow(tk.Tk):
             return
         self.run_task(lambda p, c: core.download_local(info, p, c),
                       lambda _r: self.say(f"{info.version} téléchargée"), f"Téléchargement {info.version}")
+
+    def download_missing(self):
+        """Télécharge les ZIP absents dans versions/ sans remplacer les copies existantes."""
+        if self.busy or self.game_running:
+            return
+        missing = [item for item in self.catalog if item.url and not item.has_local]
+        if not missing:
+            self.say("Toutes les versions disponibles sont déjà présentes en local")
+            return
+        if not messagebox.askyesno(
+                "La Plaine",
+                f"Télécharger {len(missing)} version(s) manquante(s) ?\n"
+                "Les ZIP seront enregistrés dans le dossier versions/.",
+                parent=self):
+            return
+
+        def job(progress, cancel):
+            downloaded = []
+            for index, info in enumerate(missing, 1):
+                if cancel.is_set():
+                    raise core.Cancelled()
+                def report(pct, msg, current=info, number=index):
+                    overall = int(((number - 1) + pct / 100) * 100 / len(missing))
+                    progress(overall, f"{number}/{len(missing)} · {current.version} — {msg}")
+                core.download_local(info, report, cancel)
+                downloaded.append(info.version)
+            return downloaded
+
+        def done(downloaded):
+            self.say(f"{len(downloaded)} version(s) téléchargée(s) en local")
+            self.refresh_catalog()
+
+        self.run_task(job, done, f"Téléchargement de {len(missing)} version(s)")
 
     def delete_version(self):
         info = self.selected_info()
